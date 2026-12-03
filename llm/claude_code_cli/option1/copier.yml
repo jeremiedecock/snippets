@@ -19,6 +19,9 @@ _message_after_copy: |
     2. Authentication is asked only if the shared directory
        ({{ claude_host_dir }}) holds no token yet — once, for ALL projects.
 
+  Later:  ./claude.sh --update   updates Claude Code
+          ./claude.sh --build    rebuilds the image after editing the containerfile
+
 project_name:
   type: str
   help: >-

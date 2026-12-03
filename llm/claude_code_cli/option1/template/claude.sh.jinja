@@ -46,6 +46,22 @@
 # shared token — the same trust model as non-containerized Claude Code. If you
 # run untrusted code with `--dangerously-skip-permissions`, keep that in mind.
 #
+# CONTAINMENT (what the container does and does not protect):
+# - The project is mounted read-write: whatever the agent writes there lands
+#   on the host. The files that the HOST executes to start the container
+#   (this script, containers/, .copier-answers.yml) are therefore mounted
+#   read-only on top of it, so the agent cannot rewrite them. Set
+#   CLAUDE_PROTECT_LAUNCHER=0 to lift that protection (e.g. when a git
+#   operation run inside the container must update those files).
+# - NOT covered: .git/hooks and .git/config stay writable (git needs them), and
+#   so do the project's own build scripts. Review them before running git or
+#   builds on the host after a session with untrusted code.
+# - NOT covered: outbound network is unrestricted. Code running in the
+#   container can send anywhere whatever it can read, including the token.
+# - NOT covered: the shared directory is writable by every project, so a
+#   session in one project can read the history of the others and alter the
+#   shared settings.
+#
 # CONCURRENCY: several containers using the shared directory at the same time
 # is equivalent to several Claude Code terminals on one machine — supported.
 #
@@ -66,16 +82,20 @@ CLAUDE_HOST_DIR="${CLAUDE_CONTAINERS_DIR:-{{ claude_host_dir }}}"
 CONTAINER_WORKSPACE="{{ container_workspace }}"
 # ---------------------------------------------------------------------------
 
+SCRIPT_NAME="$(basename "$0")"
 CONTAINERFILE="containers/claude.containerfile"
 CONTAINER_UID=1000
 CONTAINER_GID=1000
+# Image label recording the cache key of the 'install Claude Code' layer.
+CACHEBUST_LABEL="claude-code.cachebust"
 
 usage() {
     cat <<EOF
 Usage:
   ./claude.sh [CLAUDE_ARGS...]     Start Claude Code (all args are passed to claude)
   ./claude.sh --shell [ARGS...]    Start a bash shell in the container instead
-  ./claude.sh --build              Force a rebuild of the image (also updates Claude Code)
+  ./claude.sh --build              Rebuild the image, keeping the cached Claude Code layer
+  ./claude.sh --update             Rebuild the image and update Claude Code
   ./claude.sh -- [CLAUDE_ARGS...]  Pass args verbatim to claude (e.g. ./claude.sh -- --help)
   ./claude.sh --help               Show this help
 
@@ -90,16 +110,34 @@ To force a new authentication for all projects:
   rm -f ${CLAUDE_HOST_DIR}/.credentials.json
 To wipe all shared Claude Code state (settings, history, token):
   rm -rf ${CLAUDE_HOST_DIR}
+
+This script, containers/ and .copier-answers.yml are mounted read-only in the
+container; set CLAUDE_PROTECT_LAUNCHER=0 to make them writable.
 EOF
 }
 
+# build_image [--update]
+#
+# The 'install Claude Code' layer of the containerfile is keyed on the
+# CACHEBUST build argument. A plain rebuild reuses the value recorded (as a
+# label) in the current image, so that layer stays cached and the CLI is left
+# alone; --update passes a new value, which re-runs that layer only (i.e.
+# fetches the current Claude Code CLI) without redoing the apt layers.
+# With no image yet, a new value is used: the first build installs a current CLI.
 build_image() {
+    _cachebust=""
+    if [ "${1:-}" != "--update" ] && podman image exists "${IMAGE}"; then
+        _cachebust="$(podman image inspect \
+            --format '{% raw %}{{ index .Labels "claude-code.cachebust" }}{% endraw %}' \
+            "${IMAGE}" 2>/dev/null || true)"
+        if [ "${_cachebust}" = "<no value>" ]; then _cachebust=""; fi
+    fi
+    if [ -z "${_cachebust}" ]; then _cachebust="$(date +%s)"; fi
+
     echo "==> Building image ${IMAGE}..."
-    # CACHEBUST only invalidates the 'install Claude Code' layer of the
-    # containerfile, so rebuilding always fetches the latest Claude Code CLI
-    # without redoing the apt layers.
     podman build \
-        --build-arg CACHEBUST="$(date +%s)" \
+        --build-arg CACHEBUST="${_cachebust}" \
+        --label "${CACHEBUST_LABEL}=${_cachebust}" \
         -t "${IMAGE}" \
         -f "${PROJECT_DIR}/${CONTAINERFILE}" \
         "${PROJECT_DIR}"
@@ -142,6 +180,24 @@ run_in_container() {
         export GIT_AUTHOR_EMAIL="${_git_email}" GIT_COMMITTER_EMAIL="${_git_email}"
     fi
 
+    # From here on, "$@" is the tail of the podman command line: the image,
+    # then the command to run in the container.
+    set -- "${IMAGE}" "$@"
+
+    # Mount read-only, on top of the read-write project mount, the files the
+    # HOST executes to start the container, so that the agent cannot rewrite
+    # them (see CONTAINMENT in the header). Only direct children of the
+    # project directory are listed: a nested mount point could be bypassed by
+    # renaming its parent directory.
+    if [ "${CLAUDE_PROTECT_LAUNCHER:-1}" != "0" ]; then
+        for _entry in "${SCRIPT_NAME}" containers .copier-answers.yml; do
+            if [ -e "${PROJECT_DIR}/${_entry}" ]; then
+                set -- -v "${PROJECT_DIR}/${_entry}:${CONTAINER_WORKSPACE}/${_entry}:ro,z" "$@"
+            fi
+        done
+    fi
+
+    # - the container needs no capability and no setuid binary: drop them all;
     # - the project is mounted on a UNIQUE path (see header) and -w makes it
     #   the working directory (overrides the image's WORKDIR /workspace);
     # - the shared host directory is mounted on /home/user/.claude, which is
@@ -151,13 +207,15 @@ run_in_container() {
     exec podman run --rm "${_tty_flag}" \
         --hostname "${PROJECT_NAME}" \
         --userns="keep-id:uid=${CONTAINER_UID},gid=${CONTAINER_GID}" \
+        --cap-drop=all \
+        --security-opt=no-new-privileges \
         -v "${PROJECT_DIR}:${CONTAINER_WORKSPACE}:z" \
         -v "${CLAUDE_HOST_DIR}:/home/user/.claude:z" \
         -w "${CONTAINER_WORKSPACE}" \
         -e GIT_AUTHOR_NAME -e GIT_AUTHOR_EMAIL \
         -e GIT_COMMITTER_NAME -e GIT_COMMITTER_EMAIL \
         -e COLORTERM \
-        "${IMAGE}" "$@"
+        "$@"
 }
 
 command -v podman >/dev/null 2>&1 || { echo "ERROR: podman not found." >&2; exit 1; }
@@ -168,6 +226,9 @@ case "${1:-}" in
         ;;
     --build)
         build_image
+        ;;
+    --update)
+        build_image --update
         ;;
     --shell)
         shift

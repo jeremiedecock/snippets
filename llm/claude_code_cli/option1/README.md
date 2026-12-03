@@ -76,6 +76,18 @@ cd /path/to/my-new-project
                    # shared directory holds no token yet (once, for ALL projects)
 ```
 
+Later on:
+
+```sh
+./claude.sh --update   # rebuild the image with the current Claude Code release
+./claude.sh --build    # rebuild after editing the containerfile (cached CLI layer is kept)
+```
+
+`--build` keeps Claude Code as is only while the layers above its install
+layer are unchanged; editing the apt package list re-runs the install too. To
+freeze the CLI regardless, set `ARG CLAUDE_VERSION` in
+`containers/claude.containerfile` to an exact version number.
+
 ### Adding the environment to an EXISTING project
 
 Same command, pointing at the existing directory:
@@ -136,8 +148,27 @@ not be available for projects generated that way.)
   ```
 
 - **Security**: any code running in any of these containers can read the
-  shared token — the same trust model as non-containerized Claude Code. For
+  shared token — the same trust model as non-containerized Claude Code — and
+  the shared directory is writable by every project: a session in one project
+  can read the history of the others and alter the shared settings. For
   projects running untrusted code, see Option 2 (isolated per-project state).
+- **Containment**: the container is not a full sandbox.
+  - `claude.sh`, `containers/` and `.copier-answers.yml` — the files the
+    *host* executes or renders to start the container — are mounted read-only
+    on top of the read-write project mount, so the agent cannot rewrite what
+    you will run next. Side effect: a git operation run *inside* the container
+    that must update one of them fails; run it on the host, or start the
+    session with `CLAUDE_PROTECT_LAUNCHER=0`.
+  - `.git/hooks`, `.git/config` and the project's build scripts stay writable:
+    review them before running git or builds on the host after a session with
+    untrusted code.
+  - Outbound network is unrestricted (no egress allowlist such as the
+    `init-firewall.sh` of the official devcontainer).
+  - The container runs rootless, as a non-root user, with all capabilities
+    dropped and `no-new-privileges`; no host secret is mounted or forwarded.
+- **Do not store other secrets in the shared directory**: everything in it is
+  visible inside every container. (The Option 2 template keeps its token file
+  elsewhere for that reason.)
 - **Concurrency**: several containers at once = several Claude Code terminals
   on one machine — supported.
 - Reset auth (all projects): `rm -f ~/.config/claude-containers/.credentials.json`.

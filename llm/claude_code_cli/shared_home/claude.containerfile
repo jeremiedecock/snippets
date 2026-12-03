@@ -1,4 +1,7 @@
-FROM debian:stable-slim
+# The Debian release is pinned (instead of the moving `stable` tag) so that a new Debian
+# release never changes the image as a side effect of a rebuild; bump it deliberately.
+ARG DEBIAN_RELEASE=trixie
+FROM docker.io/library/debian:${DEBIAN_RELEASE}-slim
 
 ARG CONTAINER_UID=1000
 ARG CONTAINER_GID=1000
@@ -17,7 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pipx \
     python3-pip \
     ripgrep \
-    wet \
+    wget \
     wl-clipboard \
     && rm -rf /var/lib/apt/lists/*
 
@@ -56,12 +59,23 @@ ENV HOME=/home/user \
 RUN mkdir -p "${HOME}/.local" "${HOME}/.claude"
 
 # Install Claude Code CLI into the image (~/.local/bin/claude).
-# CACHEBUST is set to the current timestamp by `./build.sh --update` to force this
-# layer to re-run (i.e. update Claude Code) without rebuilding the layers above.
+# - CLAUDE_VERSION: a release channel (`latest` or `stable`) or an exact version number
+#   (e.g. 2.1.89). Set an exact version here to freeze the CLI across rebuilds.
+#   C.f. https://code.claude.com/docs/en/setup.md
+# - CACHEBUST: `./build.sh` reuses the value recorded in the current image, so this layer
+#   stays cached; `./build.sh --update` passes a new value to force it to re-run (i.e. to
+#   update Claude Code) without rebuilding the layers above.
+# - `claude --version` makes the build fail if the download silently failed (a failing
+#   `curl` on the left of the pipe would otherwise go unnoticed).
+ARG CLAUDE_VERSION=latest
 ARG CACHEBUST=0
 RUN echo "cachebust=${CACHEBUST}" \
- && curl -fsSL https://claude.ai/install.sh | bash
+ && curl -fsSL https://claude.ai/install.sh | bash -s "${CLAUDE_VERSION}" \
+ && claude --version
 
+# Default working directory; `run.sh` overrides it at run time with
+# `-w /workspace/<directory-name>` so that each project gets its own path
+# (Claude Code keys its per-project state on the working directory).
 WORKDIR /workspace
 
 CMD ["claude"]

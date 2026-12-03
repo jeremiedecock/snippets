@@ -48,7 +48,7 @@ Copier asks the questions defined in `copier.yml`:
 | `project_name` | *(required)*                                             | Image name, hostname, volume name        |
 | `image_name`   | `localhost/<project_name>:latest`                        | Container image name                     |
 | `state_volume` | `<project_name>-claude`                                  | Per-project state volume (isolated)      |
-| `token_file`   | `${XDG_CONFIG_HOME:-${HOME}/.config}/claude-containers/token` | Long-lived token file (shared by all) |
+| `token_file`   | `${XDG_CONFIG_HOME:-${HOME}/.config}/claude-oauth-token/token` | Long-lived token file (shared by all) |
 
 Generated files:
 
@@ -70,6 +70,18 @@ cd /path/to/my-new-project
 
 (If the token already exists — generated from another project or on the host —
 skip `--setup-token`: it is read from the shared token file.)
+
+Later on:
+
+```sh
+./claude.sh --update        # rebuild the image with the current Claude Code release
+./claude.sh --build         # rebuild after editing the containerfile (cached CLI layer is kept)
+```
+
+`--build` keeps Claude Code as is only while the layers above its install
+layer are unchanged; editing the apt package list re-runs the install too. To
+freeze the CLI regardless, set `ARG CLAUDE_VERSION` in
+`containers/claude.containerfile` to an exact version number.
 
 ### Adding the environment to an EXISTING project
 
@@ -119,15 +131,36 @@ not be available for projects generated that way.)
 - If `claude.sh` loses its executable bit during generation:
   `chmod +x claude.sh`.
 - **Per-project isolation**: history, sessions and permissions never mix
-  between projects — only the authentication is shared. This is the option to
-  prefer if some projects run untrusted code
-  (e.g. with `--dangerously-skip-permissions`).
+  between projects — only the authentication is shared. A session in one
+  project cannot read or alter the Claude Code state of another, which makes
+  this the option to prefer if some projects run untrusted code
+  (e.g. with `--dangerously-skip-permissions`). The token itself is still
+  exposed to that code: see *Containment* below.
 - **Also works headless/CI**: the same token authenticates scripted
   `claude -p ...` runs where no interactive OAuth is possible.
 - **The token is a plaintext secret** (mode 600): anyone holding it can use
-  your subscription until it expires or is revoked. Keep it out of untrusted
-  backups; never commit it.
+  your subscription until it expires. Keep it out of untrusted backups; never
+  commit it. **Deleting the token file does not revoke the token** — it only
+  removes the local copy; the token stays valid until its expiry date.
+- **Reduced scope**: a `setup-token` token cannot establish Remote Control
+  sessions or fetch claude.ai connectors (locally configured MCP servers still
+  work), and `claude --bare` does not read `CLAUDE_CODE_OAUTH_TOKEN`.
 - **Expiry**: after ~1 year, re-run `./claude.sh --setup-token`.
+- **Token file location**: the default is
+  `~/.config/claude-oauth-token/token`, deliberately *outside*
+  `~/.config/claude-containers/` — the Option 1 template bind-mounts that whole
+  directory into its containers, which would expose the token there. Projects
+  generated with the former default (`~/.config/claude-containers/token`) keep
+  their recorded answer; to move an existing token:
+
+  ```sh
+  mkdir -p -m 700 ~/.config/claude-oauth-token
+  mv ~/.config/claude-containers/token ~/.config/claude-oauth-token/token
+  ```
+
+  then point the existing projects at it: export `CLAUDE_TOKEN_FILE`, or
+  re-run `copier copy` on each project and answer the `token_file` question
+  with the new path.
 - **Precedence trap**: `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` take
   precedence over `CLAUDE_CODE_OAUTH_TOKEN` inside the container and would
   silently switch billing to the API. `claude.sh` only forwards the variables
@@ -135,6 +168,30 @@ not be available for projects generated that way.)
 - **A small per-project onboarding remains** (theme + folder trust, once per
   project). If you want zero questions on new projects too, that is what the
   Option 1 template (fully shared state directory) provides.
+
+## Containment
+
+The container limits what the agent can touch on the host; it is not a full
+sandbox.
+
+- **Launcher files are read-only in the container.** The project is mounted
+  read-write, so `claude.sh`, `containers/` and `.copier-answers.yml` — the
+  files the *host* executes or renders to start the container — are mounted
+  read-only on top of it: the agent cannot rewrite what you will run next.
+  Side effect: a git operation run *inside* the container that must update
+  one of them (e.g. checking out a branch where `claude.sh` differs) fails;
+  run it on the host, or start the session with `CLAUDE_PROTECT_LAUNCHER=0`.
+- **`.git/hooks`, `.git/config` and the project's build scripts stay
+  writable** (git and the agent need them). After a session with untrusted
+  code, review them before running git or builds on the host.
+- **Outbound network is unrestricted.** Code running in the container can
+  send anywhere whatever it can read, including `CLAUDE_CODE_OAUTH_TOKEN`
+  (an environment variable, visible to every process in the container). There
+  is no egress allowlist such as the `init-firewall.sh` of the official
+  devcontainer.
+- The container runs rootless, as a non-root user, with all capabilities
+  dropped and `no-new-privileges`. No host secret (`~/.ssh`, cloud
+  credentials, `gh` token, `ANTHROPIC_API_KEY`) is mounted or forwarded.
 
 See the `option1` template for the alternative: a fully shared `~/.claude`
 directory (one login *and* one shared state store, like non-containerized
