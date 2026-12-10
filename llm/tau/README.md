@@ -9,16 +9,16 @@ current user without permission issues.
 - The container runs as a non-root user (`uid=1000`, `gid=1000`).
 - `--userns=keep-id` maps the container user to your host user, so files written inside
   `/workspace` (mounted from `.`) are owned by you on the host.
-- Tau and its authentication data are stored in a single persistent named volume
-  (`tau-home`), mounted as the container's home directory.
+- Tau is installed in the image at build time (`uv tool install tau-ai` in the `Containerfile`).
+- Tau's authentication data and settings are stored in a persistent named volume
+  (`tau-home`), mounted on `/home/user/.tau`. Podman creates it automatically on first run.
 
 ## Files
 
 | File | Description |
 |------|-------------|
-| `Containerfile` | Defines the container image (Debian slim + build tools) |
-| `build.sh` | Builds the image |
-| `init.sh` | Installs Tau into the persistent home volume (run once) |
+| `Containerfile` | Defines the container image (Python slim + uv, git, ripgrep) and installs Tau |
+| `build.sh` | Builds the `tau:latest` image |
 | `run.sh` | Starts an interactive Tau session in the current directory |
 
 ## Requirements
@@ -33,31 +33,25 @@ current user without permission issues.
 ./build.sh
 ```
 
-### 2. Initialize (run once)
-
-Install Tau into the persistent named volume:
+This installs the latest version of Tau into the image. To update Tau later, rebuild without
+the cache so the install step is run again:
 
 ```sh
-./init.sh
+./build.sh --no-cache
 ```
 
-This runs `uv tool install tau-ai` inside a temporary container
-and stores the result in the `tau-home` Podman volume. Your authentication data
-and Tau settings will also be persisted in this volume across sessions.
-
-> Re-run `init.sh` whenever you want to update Tau to the latest version.
-
-### 3. Run
+### 2. Run
 
 ```sh
 ./run.sh
 ```
 
 This mounts the current directory as `/workspace` and launches `tau` interactively.
-Any files created or modified by Frehand will be owned by your host user.
+Extra arguments are passed on to `tau`.
+Any files created or modified by Tau will be owned by your host user.
 
 ## Volumes
 
 | Volume | Mount point | Content |
 |--------|-------------|---------|
-| `tau-home` | `/home/user` | Tau binary, authentication, settings |
+| `tau-home` | `/home/user/.tau` | Tau authentication and settings |
