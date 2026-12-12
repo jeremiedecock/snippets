@@ -9,16 +9,17 @@ current user without permission issues.
 - The container runs as a non-root user (`uid=1000`, `gid=1000`).
 - `--userns=keep-id` maps the container user to your host user, so files written inside
   `/workspace` (mounted from `.`) are owned by you on the host.
-- Mistral Vibe CLI and its authentication data are stored in a single persistent named volume
-  (`mistral-vibe-home`), mounted as the container's home directory.
+- Mistral Vibe CLI is installed in the image at build time.
+- Mistral Vibe's authentication data and settings are stored in a persistent named volume
+  (`mistral-vibe-home`), mounted on `/home/user/.vibe`. The volume is created automatically
+  on first run.
 
 ## Files
 
 | File | Description |
 |------|-------------|
-| `Containerfile` | Defines the container image (Debian slim + build tools) |
-| `build.sh` | Builds the image |
-| `init.sh` | Installs Mistral Vibe CLI into the persistent home volume (run once) |
+| `Containerfile` | Defines the container image (Debian slim + Mistral Vibe CLI) |
+| `build.sh` | Builds the image (installs Mistral Vibe CLI) |
 | `run.sh` | Starts an interactive Mistral Vibe session in the current directory |
 
 ## Requirements
@@ -33,21 +34,15 @@ current user without permission issues.
 ./build.sh
 ```
 
-### 2. Initialize (run once)
-
-Install Mistral Vibe CLI into the persistent named volume:
+Mistral Vibe CLI is installed during the build
+(`curl -LsSf https://mistral.ai/vibe/install.sh | bash`). To update it to the latest version,
+rebuild without cache:
 
 ```sh
-./init.sh
+./build.sh --no-cache
 ```
 
-This runs `curl -LsSf https://mistral.ai/vibe/install.sh | bash` inside a temporary container
-and stores the result in the `mistral-vibe-home` Podman volume. Your authentication data
-and Mistral Vibe settings will also be persisted in this volume across sessions.
-
-> Re-run `init.sh` whenever you want to update Mistral Vibe CLI to the latest version.
-
-### 3. Run
+### 2. Run
 
 ```sh
 ./run.sh
@@ -60,4 +55,4 @@ Any files created or modified by Mistral Vibe CLI will be owned by your host use
 
 | Volume | Mount point | Content |
 |--------|-------------|---------|
-| `mistral-vibe-home` | `/home/user` | Mistral Vibe CLI binary, authentication, settings |
+| `mistral-vibe-home` | `/home/user/.vibe` | Mistral Vibe authentication and settings |

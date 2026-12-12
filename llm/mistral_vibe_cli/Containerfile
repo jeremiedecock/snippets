@@ -9,10 +9,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN groupadd --gid ${CONTAINER_GID} user \
  && useradd --uid ${CONTAINER_UID} --gid ${CONTAINER_GID} --no-log-init --create-home user
+
 USER user
 
 # Make `vibe` available in all processes (CMD uses exec form, so ~/.bashrc is never sourced)
 ENV PATH="/home/user/.local/bin:${PATH}"
+
+RUN sh -c 'curl -LsSf https://mistral.ai/vibe/install.sh | bash'
 
 WORKDIR /workspace
 
